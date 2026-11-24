@@ -64,6 +64,11 @@ label{font-size:12px;color:var(--mu)}
 .zoom{background:rgba(0,0,0,.92);flex-direction:column;gap:12px}
 .zoom img{max-width:94vw;max-height:76vh;border-radius:12px;object-fit:contain;-webkit-touch-callout:none;user-select:none}
 .zoom .cap{color:#fff;text-align:center;font-size:15px}
+.seg{display:flex;gap:6px;margin-top:10px}
+.seg button{flex:1;padding:9px;background:var(--card);border:1px solid var(--bd);color:var(--tx);font-size:14px}
+.seg button.on{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
+.grp{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;padding:10px 12px;background:var(--card);border:1px solid var(--bd);border-radius:10px;font-weight:700;cursor:pointer}
+.grp small{font-weight:400;color:var(--mu);font-size:12px}
 </style>
 </head>
 <body>
@@ -84,6 +89,7 @@ label{font-size:12px;color:var(--mu)}
   <div class="stat"><b id="sL">0</b><span>Stock bajo</span></div>
 </div>
 <input id="q" type="search" placeholder="Buscar por nombre o N.º de artículo…">
+<div class="seg"><button id="sortN">Por nombre</button><button id="sortP">Por proveedor</button></div>
 <div class="add">
   <div><label for="s">N.º de artículo</label><input id="s" placeholder="Ej: 10234" autocapitalize="characters"></div>
   <div><label for="n">Nombre</label><input id="n" placeholder="Producto"></div>
@@ -134,6 +140,8 @@ let pending=load("stock-pending",{});  // id -> "put" | "photo" | "del"
 let newPhoto="",photoTarget=null,online=null,busy=false;
 const save=()=>store("stock-items-v2",items);
 const savePending=()=>store("stock-pending",pending);
+let sortMode=load("stock-sort","name");
+const collapsed=new Set();
 
 /* ---------- Sincronización (Firebase Realtime Database, vía REST) ---------- */
 const base=()=>cfg.url.replace(/\/+$/,"")+"/"+encodeURIComponent(cfg.code);
@@ -243,7 +251,33 @@ function render(){
   $("sU").textContent=items.reduce((a,i)=>a+i.qty,0);
   $("sL").textContent=items.filter(i=>i.qty<=i.min).length;
   const shown=items.filter(i=>i.name.toLowerCase().includes(f)||i.sku.toLowerCase().includes(f)).sort((a,b)=>a.name.localeCompare(b.name));
-  $("list").innerHTML=shown.length?shown.map(i=>`
+  let html="";
+  if(!shown.length)html=`<div class="empty">${items.length?"Sin resultados":"Todavía no cargaste productos"}</div>`;
+  else if(sortMode!=="prov")html=shown.map(itemHTML).join("");
+  else{
+    const g={};shown.forEach(i=>(g[provOf(i)]=g[provOf(i)]||[]).push(i));
+    const keys=Object.keys(g).sort((a,b)=>a===NOPROV?1:b===NOPROV?-1:a.localeCompare(b));
+    html=keys.map(k=>{
+      const col=!f&&collapsed.has(k),u=g[k].reduce((a,i)=>a+i.qty,0);
+      return `<div class="grp" data-g="${esc(k)}"><span>${col?"▸":"▾"} ${esc(k)}</span><small>${g[k].length} productos · ${u} unidades</small></div>`+(col?"":g[k].map(itemHTML).join(""));
+    }).join("");
+  }
+  $("list").innerHTML=html;
+}
+const NOPROV="SIN PROVEEDOR";
+function provOf(i){
+  const s=i.sku||"";if(!s)return NOPROV;
+  if(s.includes("-"))return s.split("-")[0]||NOPROV;
+  const m=s.match(/^[A-Z]+/);return m?m[0]:NOPROV;
+}
+function setSort(m){
+  sortMode=m;store("stock-sort",m);
+  $("sortN").classList.toggle("on",m!=="prov");$("sortP").classList.toggle("on",m==="prov");
+  render();
+}
+$("sortN").onclick=()=>setSort("name");
+$("sortP").onclick=()=>setSort("prov");
+function itemHTML(i){return `
     <div class="item ${i.qty<=i.min?"low":""}">
       <button class="thumb" data-a="photo" data-id="${i.id}">${i.photo?`<img src="${i.photo}" alt="">`:"📷"}</button>
       <div class="info" data-a="edit" data-id="${i.id}">
@@ -260,7 +294,7 @@ function render(){
         <button class="price ${i.price?"":"none"}" data-a="price" data-id="${i.id}">${i.price?money(i.price)+" c/u":"Poner precio"}</button>
       </div>
       <button class="del" data-a="del" data-id="${i.id}">🗑</button>
-    </div>`).join(""):`<div class="empty">${items.length?"Sin resultados":"Todavía no cargaste productos"}</div>`;
+    </div>`;
 }
 $("addBtn").onclick=()=>{
   const sku=$("s").value.trim().toUpperCase().replace(/^-+|-+$/g,""),name=$("n").value.trim();
@@ -288,6 +322,8 @@ $("s").addEventListener("input",()=>{
   const ex=items.find(i=>i.sku.toLowerCase()===v);if(ex&&!$("n").value)$("n").value=ex.name;
 });
 $("list").onclick=e=>{
+  const gh=e.target.closest("[data-g]");
+  if(gh){const k=gh.dataset.g;collapsed.has(k)?collapsed.delete(k):collapsed.add(k);render();return;}
   const b=e.target.closest("[data-a]");if(!b)return;
   if(b.dataset.a==="photo"&&lpFired){lpFired=false;return;}
   const it=items.find(i=>i.id===b.dataset.id);if(!it)return;
@@ -372,7 +408,7 @@ $("imp").onclick=()=>{
     for(const n of items)queue(n.id,n.photo?"photo":"put");
   }catch(e){alert("La copia no es válida.");}
 };
-render();showStatus();sync();
+setSort(sortMode);showStatus();sync();
 </script>
 </body>
 </html>
