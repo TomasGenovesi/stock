@@ -69,6 +69,14 @@ label{font-size:12px;color:var(--mu)}
 .seg button.on{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
 .grp{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:14px;padding:10px 12px;background:var(--card);border:1px solid var(--bd);border-radius:10px;font-weight:700;cursor:pointer}
 .grp small{font-weight:400;color:var(--mu);font-size:12px}
+.margin{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px 12px;margin-bottom:12px;display:grid;gap:4px}
+.margin small{color:var(--mu);font-size:12px}
+.sug{font-size:12px;color:var(--ok);font-weight:700}
+.grp{display:block}
+.gmain{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gmain small{margin-left:auto}
+.gedit{background:none;font-size:15px;padding:2px 6px}
+.ginfo{font-weight:400;font-size:12px;color:var(--mu);margin-top:4px;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -87,6 +95,11 @@ label{font-size:12px;color:var(--mu)}
   <div class="stat"><b id="sP">0</b><span>Productos</span></div>
   <div class="stat"><b id="sU">0</b><span>Unidades</span></div>
   <div class="stat"><b id="sL">0</b><span>Stock bajo</span></div>
+</div>
+<div class="margin">
+  <label for="mg">Beneficio para el precio sugerido (%)</label>
+  <input id="mg" inputmode="decimal" placeholder="Ej: 60">
+  <small>Precio sugerido = precio unitario + este porcentaje. Se aplica a todos los productos.</small>
 </div>
 <input id="q" type="search" placeholder="Buscar por nombre o N.º de artículo…">
 <div class="seg"><button id="sortN">Por nombre</button><button id="sortP">Por proveedor</button></div>
@@ -110,7 +123,15 @@ label{font-size:12px;color:var(--mu)}
   <div><label for="eN">Nombre</label><input id="eN"></div>
   <div><label for="eP">Precio unitario ($)</label><input id="eP" inputmode="decimal"></div>
   <div><label for="eM">Avisar si queda menos de</label><input id="eM" type="number" inputmode="numeric" min="0"></div>
+  <button class="sec" id="eProv">🏢 Datos del proveedor</button>
   <div class="row"><button class="sec" id="eC">Cancelar</button><button class="primary" id="eOk">Guardar</button></div>
+</div></div>
+<div class="overlay" id="provBox"><div class="modal">
+  <h3 id="pTitle">Proveedor</h3>
+  <div><label for="pN">Nombre completo</label><input id="pN"></div>
+  <div><label for="pA">Dirección</label><input id="pA"></div>
+  <div><label for="pC">Contacto (teléfono, email, persona)</label><input id="pC"></div>
+  <div class="row"><button class="sec" id="pCa">Cancelar</button><button class="primary" id="pOk">Guardar</button></div>
 </div></div>
 <div class="overlay zoom" id="zoomBox"><img id="zImg" alt=""><div class="cap" id="zCap"></div></div>
 <div id="list"></div>
@@ -142,6 +163,10 @@ const save=()=>store("stock-items-v2",items);
 const savePending=()=>store("stock-pending",pending);
 let sortMode=load("stock-sort","name");
 const collapsed=new Set();
+let providers=load("stock-providers",{});
+let settings=load("stock-settings",{margin:0});
+const saveProv=()=>store("stock-providers",providers);
+const saveCfg=()=>store("stock-settings",settings);
 
 /* ---------- Sincronización (Firebase Realtime Database, vía REST) ---------- */
 const base=()=>cfg.url.replace(/\/+$/,"")+"/"+encodeURIComponent(cfg.code);
@@ -160,7 +185,9 @@ function queue(id,op){
 async function flush(){
   for(const id of Object.keys(pending)){
     const op=pending[id],it=items.find(i=>i.id===id);
-    if(op==="del"){await api("/items/"+id,"DELETE");await api("/photos/"+id,"DELETE");}
+    if(id.startsWith("~prov~")){const k=id.slice(6),v=providers[k];if(op==="del"||!v)await api("/providers/"+k,"DELETE");else await api("/providers/"+k,"PUT",v);}
+    else if(id==="~cfg"){await api("/settings","PUT",{margin:settings.margin||0});}
+    else if(op==="del"){await api("/items/"+id,"DELETE");await api("/photos/"+id,"DELETE");}
     else if(it){
       if(op==="photo"){if(it.photo)await api("/photos/"+id,"PUT",it.photo);else await api("/photos/"+id,"DELETE");}
       await api("/items/"+id,"PUT",{sku:it.sku,name:it.name,qty:it.qty,min:it.min,ph:it.ph||0,price:it.price||0});
@@ -182,6 +209,12 @@ async function pull(){
     next.push(it);
   }
   for(const loc of items)if(!remote[loc.id]&&pending[loc.id]&&pending[loc.id]!=="del")next.push(loc);
+  const rp=(await api("/providers"))||{};
+  for(const k of Object.keys(rp)){if(pending["~prov~"+k])continue;const r=rp[k]||{};providers[k]={p:r.p||k,name:r.name||"",address:r.address||"",contact:r.contact||""};}
+  for(const k of Object.keys(providers))if(!rp[k]&&!pending["~prov~"+k])delete providers[k];
+  saveProv();
+  const rs=await api("/settings");
+  if(rs&&typeof rs.margin==="number"&&!pending["~cfg"]){settings.margin=rs.margin;saveCfg();if(document.activeElement!==$("mg"))$("mg").value=settings.margin||"";}
   items=next;save();render();
   for(const it of needPhoto){
     try{const p=await api("/photos/"+it.id);if(p){it.photo=p;}}catch(e){}
@@ -212,6 +245,8 @@ $("cSave").onclick=async()=>{
   if(code.length<10){$("cMsg").textContent="El código es muy corto: usá al menos 10 caracteres.";return;}
   cfg={url,code};store("stock-sync",cfg);
   for(const it of items)pending[it.id]=it.photo?"photo":"put"; // sube lo que ya tenés
+  for(const k of Object.keys(providers))pending["~prov~"+k]="put";
+  if(settings.margin>0)pending["~cfg"]="put";
   savePending();
   $("cMsg").textContent="Conectando…";
   await sync();
@@ -259,7 +294,9 @@ function render(){
     const keys=Object.keys(g).sort((a,b)=>a===NOPROV?1:b===NOPROV?-1:a.localeCompare(b));
     html=keys.map(k=>{
       const col=!f&&collapsed.has(k),u=g[k].reduce((a,i)=>a+i.qty,0);
-      return `<div class="grp" data-g="${esc(k)}"><span>${col?"▸":"▾"} ${esc(k)}</span><small>${g[k].length} productos · ${u} unidades</small></div>`+(col?"":g[k].map(itemHTML).join(""));
+      const v=k===NOPROV?null:(providers[safeId(k)]||null);
+      const info=v&&(v.address||v.contact)?`<div class="ginfo">${v.address?"📍 "+esc(v.address):""}${v.address&&v.contact?" · ":""}${v.contact?"📞 "+esc(v.contact):""}</div>`:"";
+      return `<div class="grp" data-g="${esc(k)}"><div class="gmain"><span>${col?"▸":"▾"} ${esc(k)}${v&&v.name?" · "+esc(v.name):""}</span><small>${g[k].length} productos · ${u} unidades</small>${k===NOPROV?"":`<button class="gedit" data-pv="${esc(k)}">✏️</button>`}</div>${info}</div>`+(col?"":g[k].map(itemHTML).join(""));
     }).join("");
   }
   $("list").innerHTML=html;
@@ -281,7 +318,7 @@ function itemHTML(i){return `
     <div class="item ${i.qty<=i.min?"low":""}">
       <button class="thumb" data-a="photo" data-id="${i.id}">${i.photo?`<img src="${i.photo}" alt="">`:"📷"}</button>
       <div class="info" data-a="edit" data-id="${i.id}">
-        ${i.sku?`<div class="sku">N.º ${esc(i.sku)}</div>`:""}
+        ${i.sku?`<div class="sku">N.º ${esc(i.sku)}${provName(i)?" · "+esc(provName(i)):""}</div>`:""}
         <div class="name">${esc(i.name)} <span class="pen">✏️</span></div>
         <div class="meta">${i.qty<=i.min?"⚠️ Stock bajo · ":""}Mínimo: ${i.min}</div>
       </div>
@@ -292,6 +329,7 @@ function itemHTML(i){return `
           <button data-a="inc" data-id="${i.id}">+</button>
         </div>
         <button class="price ${i.price?"":"none"}" data-a="price" data-id="${i.id}">${i.price?money(i.price)+" c/u":"Poner precio"}</button>
+        ${i.price&&settings.margin>0?`<div class="sug">Sugerido: ${money(Math.round(i.price*(1+settings.margin/100)))}</div>`:""}
       </div>
       <button class="del" data-a="del" data-id="${i.id}">🗑</button>
     </div>`;
@@ -322,6 +360,7 @@ $("s").addEventListener("input",()=>{
   const ex=items.find(i=>i.sku.toLowerCase()===v);if(ex&&!$("n").value)$("n").value=ex.name;
 });
 $("list").onclick=e=>{
+  const pv=e.target.closest("[data-pv]");if(pv){openProv(pv.dataset.pv);return;}
   const gh=e.target.closest("[data-g]");
   if(gh){const k=gh.dataset.g;collapsed.has(k)?collapsed.delete(k):collapsed.add(k);render();return;}
   const b=e.target.closest("[data-a]");if(!b)return;
@@ -392,16 +431,45 @@ $("list").addEventListener("pointerdown",e=>{
 });
 ["pointerup","pointercancel","pointerleave"].forEach(ev=>$("list").addEventListener(ev,lpCancel));
 $("list").addEventListener("contextmenu",e=>{if(e.target.closest(".thumb"))e.preventDefault();});
+function provName(i){const v=providers[safeId(provOf(i))];return v&&v.name?v.name:"";}
+/* beneficio global */
+$("mg").value=settings.margin||"";
+$("mg").addEventListener("input",()=>{settings.margin=parsePrice($("mg").value);saveCfg();render();});
+$("mg").addEventListener("change",()=>queue("~cfg","put"));
+/* datos de proveedor */
+let provKey=null,provPrefix="";
+function openProv(prefix){
+  if(!prefix||prefix===NOPROV){alert("Este producto no tiene un número de artículo con prefijo, así que no se le puede asignar proveedor.");return;}
+  provPrefix=prefix;provKey=safeId(prefix);
+  const v=providers[provKey]||{};
+  $("pTitle").textContent="Proveedor "+prefix;
+  $("pN").value=v.name||"";$("pA").value=v.address||"";$("pC").value=v.contact||"";
+  $("provBox").classList.add("open");
+}
+$("pCa").onclick=()=>$("provBox").classList.remove("open");
+$("pOk").onclick=()=>{
+  const name=$("pN").value.trim(),address=$("pA").value.trim(),contact=$("pC").value.trim();
+  if(!name&&!address&&!contact)delete providers[provKey];else providers[provKey]={p:provPrefix,name,address,contact};
+  saveProv();$("provBox").classList.remove("open");render();
+  queue("~prov~"+provKey,providers[provKey]?"put":"del");
+};
+$("eProv").onclick=()=>openProv(provOf({sku:$("eS").value.trim().toUpperCase().replace(/\s+/g,"-")}));
 $("q").oninput=render;
 $("exp").onclick=async()=>{
-  const t=JSON.stringify(items);
+  const t=JSON.stringify({v:3,items,providers,settings});
   try{await navigator.clipboard.writeText(t);alert("Copia guardada en el portapapeles. Pegala en Notas para respaldarla.");}
   catch(e){prompt("Copiá este texto:",t);}
 };
 $("imp").onclick=()=>{
   const t=prompt("Pegá tu copia de seguridad:");if(!t)return;
   try{
-    const d=JSON.parse(t);if(!Array.isArray(d))throw 0;
+    const d0=JSON.parse(t);const d=Array.isArray(d0)?d0:d0.items;if(!Array.isArray(d))throw 0;
+    if(!Array.isArray(d0)){
+      providers=d0.providers||{};settings={margin:Number(d0.settings&&d0.settings.margin)||0};saveProv();saveCfg();
+      $("mg").value=settings.margin||"";
+      for(const k of Object.keys(providers))queue("~prov~"+k,"put");
+      queue("~cfg","put");
+    }
     const nuevos=d.map(i=>({sku:"",photo:"",ph:0,price:0,...i,id:safeId(i.id)}));
     for(const o of items)if(!nuevos.find(n=>n.id===o.id))queue(o.id,"del");
     items=nuevos;save();render();
