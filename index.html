@@ -45,8 +45,8 @@ label{font-size:12px;color:var(--mu)}
 .ctl .qty{width:auto;min-width:34px;border:0;font-size:20px;font-weight:700;background:none}
 .del{background:none;color:var(--mu);font-size:18px;padding:4px}
 .empty{text-align:center;color:var(--mu);padding:30px 0}
-.tools{display:flex;gap:8px;margin-top:16px}
-.tools button{flex:1;padding:10px;background:var(--card);color:var(--tx);border:1px solid var(--bd);font-size:14px}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.tools button{flex:1 1 calc(50% - 8px);padding:10px;background:var(--card);color:var(--tx);border:1px solid var(--bd);font-size:14px}
 
 .thumb{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .thumb img{pointer-events:none;-webkit-touch-callout:none;user-select:none}
@@ -77,6 +77,17 @@ label{font-size:12px;color:var(--mu)}
 .gmain small{margin-left:auto}
 .gedit{background:none;font-size:15px;padding:2px 6px}
 .ginfo{font-weight:400;font-size:12px;color:var(--mu);margin-top:4px;overflow-wrap:anywhere}
+select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:16px}
+.checks{display:flex;flex-wrap:wrap;gap:8px}
+.chk{display:flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;font-size:14px;color:var(--tx);cursor:pointer}
+.chk input{width:18px;height:18px;padding:0;margin:0}
+.hgrp{border:1px solid var(--bd);border-radius:10px;padding:8px 10px;background:var(--bg)}
+.hgrp summary{cursor:pointer}
+.hgrp small{color:var(--mu);margin-left:6px}
+.hrow{display:flex;gap:8px;padding:6px 0;border-top:1px solid var(--bd);margin-top:6px}
+.hn{font-weight:700;color:var(--ac);min-width:30px}
+.hname{font-weight:600;overflow-wrap:anywhere}
+.hmeta{font-size:12px;color:var(--mu)}
 </style>
 </head>
 <body>
@@ -136,13 +147,27 @@ label{font-size:12px;color:var(--mu)}
 <div class="overlay zoom" id="zoomBox"><img id="zImg" alt=""><div class="cap" id="zCap"></div></div>
 <div id="list"></div>
 <div class="syncbox" id="impBox">
-  <p>Pegá tu lista, un producto por línea, con este formato: <b>NOMBRE — N.º DE ARTÍCULO</b> (con raya larga entre los dos). Se cargan con cantidad 1 y aviso de stock bajo en 0. Los números que ya existen se saltean.</p>
-  <textarea id="il" placeholder="LLAVERO — TREN-9258&#10;TARJETERO — CLA-48"></textarea>
+  <p>Marcá con una cruz los datos que trae tu lista. Cada línea tiene que traerlos en este orden, separados por una raya (—, – o - con espacios), punto y coma o tabulación.</p>
+  <div class="checks">
+    <label class="chk"><input type="checkbox" id="fN" checked> Nombre</label>
+    <label class="chk"><input type="checkbox" id="fS" checked> N.º de artículo</label>
+    <label class="chk"><input type="checkbox" id="fQ"> Cantidad</label>
+    <label class="chk"><input type="checkbox" id="fP"> Precio de lista</label>
+  </div>
+  <p id="iFmt"></p>
+  <div><label for="iDup">Si el artículo ya existe</label>
+    <select id="iDup"><option value="upd">Actualizarlo con los datos marcados</option><option value="skip">Omitirlo</option></select></div>
+  <textarea id="il"></textarea>
   <button class="primary" id="iGo">Cargar lista</button>
   <p id="iMsg"></p>
 </div>
+<div class="syncbox" id="histBox">
+  <p>Cada carga queda registrada. Se agrupan por hora y se numeran dentro de cada hora.</p>
+  <div id="hList"></div>
+</div>
 <div class="tools">
   <button id="impList">Importar lista</button>
+  <button id="histBtn">Historial</button>
   <button id="exp">Copiar copia de seguridad</button>
   <button id="imp">Restaurar copia</button>
 </div>
@@ -167,6 +192,9 @@ let providers=load("stock-providers",{});
 let settings=load("stock-settings",{margin:0});
 const saveProv=()=>store("stock-providers",providers);
 const saveCfg=()=>store("stock-settings",settings);
+let hlog=load("stock-hlog",[]);
+const saveHist=()=>store("stock-hlog",hlog);
+let lastHistT=hlog.reduce((a,h)=>Math.max(a,h.t||0),0),forceHist=true,pollN=0;
 
 /* ---------- Sincronización (Firebase Realtime Database, vía REST) ---------- */
 const base=()=>cfg.url.replace(/\/+$/,"")+"/"+encodeURIComponent(cfg.code);
@@ -183,6 +211,14 @@ function queue(id,op){
   savePending();sync();
 }
 async function flush(){
+  const hk=Object.keys(pending).filter(k=>k.startsWith("~h~"));
+  if(hk.length){
+    const o={};
+    for(const k of hk){const h=hlog.find(x=>x.id===k.slice(3));if(h)o[h.id]={t:h.t,kind:h.kind,sku:h.sku,name:h.name,qty:h.qty,price:h.price};}
+    if(Object.keys(o).length)await api("/hlog","PATCH",o);
+    for(const k of hk)delete pending[k];
+    savePending();
+  }
   for(const id of Object.keys(pending)){
     const op=pending[id],it=items.find(i=>i.id===id);
     if(id.startsWith("~prov~")){const k=id.slice(6),v=providers[k];if(op==="del"||!v)await api("/providers/"+k,"DELETE");else await api("/providers/"+k,"PUT",v);}
@@ -209,6 +245,18 @@ async function pull(){
     next.push(it);
   }
   for(const loc of items)if(!remote[loc.id]&&pending[loc.id]&&pending[loc.id]!=="del")next.push(loc);
+  pollN++;
+  if(forceHist||pollN%8===1){
+    const rh=(await api("/hlog"))||{};
+    const have=new Set(hlog.map(h=>h.id));
+    for(const k of Object.keys(rh)){
+      if(have.has(k))continue;const r=rh[k]||{};
+      hlog.push({id:k,t:r.t||0,kind:r.kind||"alta",sku:r.sku||"",name:r.name||"",qty:r.qty||0,price:r.price||0});
+      lastHistT=Math.max(lastHistT,r.t||0);
+    }
+    saveHist();forceHist=false;
+    if($("histBox").classList.contains("open"))renderHist();
+  }
   const rp=(await api("/providers"))||{};
   for(const k of Object.keys(rp)){if(pending["~prov~"+k])continue;const r=rp[k]||{};providers[k]={p:r.p||k,name:r.name||"",address:r.address||"",contact:r.contact||""};}
   for(const k of Object.keys(providers))if(!rp[k]&&!pending["~prov~"+k])delete providers[k];
@@ -247,6 +295,7 @@ $("cSave").onclick=async()=>{
   for(const it of items)pending[it.id]=it.photo?"photo":"put"; // sube lo que ya tenés
   for(const k of Object.keys(providers))pending["~prov~"+k]="put";
   if(settings.margin>0)pending["~cfg"]="put";
+  for(const h of hlog)pending["~h~"+h.id]="put";
   savePending();
   $("cMsg").textContent="Conectando…";
   await sync();
@@ -343,10 +392,12 @@ $("addBtn").onclick=()=>{
   if(ex){
     ex.qty+=qty;if(name)ex.name=name;if(price)ex.price=price;
     if(newPhoto){ex.photo=newPhoto;ex.ph=Date.now();}
-    id=ex.id;alert("El artículo "+sku+" ya existía: se sumaron "+qty+" unidades.");
+    id=ex.id;if(qty>0)addHist("suma",ex,qty,ex.price);
+    alert("El artículo "+sku+" ya existía: se sumaron "+qty+" unidades.");
   }else{
     id=newId();
-    items.push({id,sku,name:name||("Artículo "+sku),qty,min,price,photo:newPhoto,ph:newPhoto?Date.now():0});
+    const nit={id,sku,name:name||("Artículo "+sku),qty,min,price,photo:newPhoto,ph:newPhoto?Date.now():0};
+    items.push(nit);addHist("alta",nit,qty,price);
   }
   const hadPhoto=!!newPhoto;
   $("s").value="";$("n").value="";$("c").value=1;$("p").value="";newPhoto="";setPrev();save();render();
@@ -377,26 +428,99 @@ $("list").onclick=e=>{
   save();render();queue(it.id,op);
 };
 $("impList").onclick=()=>$("impBox").classList.toggle("open");
+const IMP_FIELDS=[["fN","NOMBRE"],["fS","N.º DE ARTÍCULO"],["fQ","CANTIDAD"],["fP","PRECIO DE LISTA"]];
+const IMP_EX=[{fN:"LLAVERO",fS:"TREN-9258",fQ:"12",fP:"8500"},{fN:"TARJETERO",fS:"CLA-48",fQ:"5",fP:"12000"}];
+const impSaved=load("stock-imp-fields",null);
+if(impSaved)IMP_FIELDS.forEach(([id])=>{if(id in impSaved)$(id).checked=!!impSaved[id];});
+const impOn=()=>IMP_FIELDS.filter(([id])=>$(id).checked);
+function impUpdate(){
+  const on=impOn();
+  store("stock-imp-fields",Object.fromEntries(IMP_FIELDS.map(([id])=>[id,$(id).checked])));
+  let h=on.length?"Cada línea tiene que traer: <b>"+on.map(f=>f[1]).join(" — ")+"</b>.":"Marcá al menos un dato.";
+  if(on.length&&!$("fS").checked)h+=" Sin el N.º de artículo no se puede saber si un producto ya existe, así que cada línea se carga como producto nuevo.";
+  if(on.length&&!$("fQ").checked)h+=" Sin cantidad se carga 1 unidad.";
+  $("iFmt").innerHTML=h;
+  $("il").placeholder=on.length?IMP_EX.map(ex=>on.map(f=>ex[f[0]]).join(" — ")).join("\n"):"";
+}
+IMP_FIELDS.forEach(([id])=>$(id).addEventListener("change",impUpdate));
+impUpdate();
+function markPut(id){if(cfg&&pending[id]!=="photo")pending[id]="put";}
 $("iGo").onclick=()=>{
+  const on=impOn().map(f=>f[0]),k=on.length;
+  if(!k||(!on.includes("fN")&&!on.includes("fS"))){$("iMsg").textContent="Marcá al menos el Nombre o el N.º de artículo.";return;}
   const lines=$("il").value.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
-  let added=0,skipped=0;const bad=[];
+  const upd=$("iDup").value==="upd";
+  let added=0,updated=0,same=0,skipped=0;const bad=[];
   for(const l of lines){
-    const m=l.match(/^(.*)\s*[—–]\s*(\S+)\s*$/);
-    if(!m||!m[1].trim()){bad.push(l);continue;}
-    const name=m[1].trim(),sku=m[2].toUpperCase().replace(/\s+/g,"-").replace(/^-+|-+$/g,"");
-    if(!sku||items.find(i=>i.sku===sku)){skipped++;continue;}
-    const id=newId();
-    items.push({id,sku,name,qty:1,min:0,price:0,photo:"",ph:0});
-    if(cfg)pending[id]="put";
-    added++;
+    let parts=l.split(/\t|\s*;\s*|\s*[—–]\s*|\s+-\s+/).map(x=>x.trim());
+    if(parts.length>k&&on[0]==="fN"){const extra=parts.length-k;parts=[parts.slice(0,extra+1).join(" - "),...parts.slice(extra+1)];}
+    if(parts.length!==k){bad.push(l);continue;}
+    const row={};on.forEach((f,i)=>row[f]=parts[i]);
+    const name=row.fN||"";
+    const sku=row.fS?row.fS.toUpperCase().replace(/\s+/g,"-").replace(/^-+|-+$/g,""):"";
+    if(!name&&!sku){bad.push(l);continue;}
+    let qty=null,price=null;
+    if("fQ" in row){const d=row.fQ.replace(/[.\s]/g,"");if(!/^\d+$/.test(d)){bad.push(l);continue;}qty=parseInt(d,10);}
+    if("fP" in row){if(row.fP&&!/\d/.test(row.fP)){bad.push(l);continue;}price=parsePrice(row.fP);}
+    const ex=sku?items.find(i=>i.sku===sku):null;
+    if(ex){
+      if(!upd){skipped++;continue;}
+      let ch=false;
+      if(name&&name!==ex.name){ex.name=name;ch=true;}
+      if(qty!==null&&qty!==ex.qty){ex.qty=qty;ch=true;}
+      if(price!==null&&price!==ex.price){ex.price=price;ch=true;}
+      if(ch){updated++;addHist("act",ex,ex.qty,ex.price,true);markPut(ex.id);}else same++;
+    }else{
+      const it={id:newId(),sku,name:name||("Artículo "+sku),qty:qty===null?1:qty,min:0,price:price===null?0:price,photo:"",ph:0};
+      items.push(it);addHist("alta",it,it.qty,it.price,true);markPut(it.id);added++;
+    }
   }
   save();render();
+  if($("histBox").classList.contains("open"))renderHist();
   if(cfg){savePending();sync();}
-  let msg="Se cargaron "+added+" productos.";
-  if(skipped)msg+=" Ya existían (omitidos): "+skipped+".";
-  if(bad.length)msg+=" No se pudieron leer "+bad.length+" líneas, por ejemplo: "+bad.slice(0,3).join(" | ");
-  else $("il").value="";
-  $("iMsg").textContent=msg;
+  const msg=["Nuevos: "+added];
+  if(updated)msg.push("Actualizados: "+updated);
+  if(same)msg.push("Sin cambios: "+same);
+  if(skipped)msg.push("Ya existían (omitidos): "+skipped);
+  let out=msg.join(" · ")+".";
+  if(bad.length)out+=" No se pudieron leer "+bad.length+" líneas (revisá que traigan los datos marcados, en orden), por ejemplo: "+bad.slice(0,3).join(" | ");
+  else if(lines.length)$("il").value="";
+  $("iMsg").textContent=out;
+};
+/* historial de cargas */
+const pad=n=>String(n).padStart(2,"0");
+function addHist(kind,it,qty,price,silent){
+  let t=Date.now();if(t<=lastHistT)t=lastHistT+1;lastHistT=t;
+  const h={id:newId(),t,kind,sku:it.sku||"",name:it.name||"",qty:qty||0,price:price||0};
+  hlog.push(h);saveHist();
+  if(cfg)pending["~h~"+h.id]="put";
+  if(!silent&&$("histBox").classList.contains("open"))renderHist();
+}
+function renderHist(){
+  const box=$("hList");
+  if(!hlog.length){box.innerHTML="<p>Todavía no hay cargas registradas.</p>";return;}
+  const groups={};
+  for(const h of hlog){
+    const d=new Date(h.t);
+    const k=d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+" "+pad(d.getHours());
+    (groups[k]=groups[k]||[]).push(h);
+  }
+  const keys=Object.keys(groups).sort().reverse();
+  const kind={alta:"Alta",suma:"Suma",act:"Actualizado"};
+  box.innerHTML=keys.map((k,idx)=>{
+    const arr=groups[k].sort((a,b)=>(a.t-b.t)||String(a.id).localeCompare(String(b.id)));
+    const d0=new Date(arr[0].t);
+    const title=d0.toLocaleDateString("es-AR",{weekday:"short",day:"numeric",month:"short"})+" · "+pad(d0.getHours())+":00 a "+pad(d0.getHours())+":59 hs";
+    return `<details class="hgrp"${idx===0?" open":""}><summary><b>${esc(title)}</b><small>${arr.length} ${arr.length===1?"carga":"cargas"}</small></summary>`+
+      arr.map((h,n)=>{
+        const d=new Date(h.t),q=h.kind==="suma"?"+"+h.qty:"Cant. "+h.qty;
+        return `<div class="hrow"><span class="hn">${n+1}.</span><div><div class="hname">${esc(h.name)}</div><div class="hmeta">${h.sku?"N.º "+esc(h.sku)+" · ":""}${kind[h.kind]||"Alta"} · ${q}${h.price?" · "+money(h.price):""} · ${pad(d.getHours())}:${pad(d.getMinutes())}</div></div></div>`;
+      }).join("")+`</details>`;
+  }).join("");
+}
+$("histBtn").onclick=()=>{
+  const o=$("histBox").classList.toggle("open");
+  if(o){renderHist();if(cfg){forceHist=true;sync();}}
 };
 function money(n){return "$"+Number(n).toLocaleString("es-AR",{maximumFractionDigits:2});}
 function parsePrice(v){
@@ -456,7 +580,7 @@ $("pOk").onclick=()=>{
 $("eProv").onclick=()=>openProv(provOf({sku:$("eS").value.trim().toUpperCase().replace(/\s+/g,"-")}));
 $("q").oninput=render;
 $("exp").onclick=async()=>{
-  const t=JSON.stringify({v:3,items,providers,settings});
+  const t=JSON.stringify({v:4,items,providers,settings,history:hlog});
   try{await navigator.clipboard.writeText(t);alert("Copia guardada en el portapapeles. Pegala en Notas para respaldarla.");}
   catch(e){prompt("Copiá este texto:",t);}
 };
@@ -469,6 +593,12 @@ $("imp").onclick=()=>{
       $("mg").value=settings.margin||"";
       for(const k of Object.keys(providers))queue("~prov~"+k,"put");
       queue("~cfg","put");
+      for(const h of (d0.history||[])){
+        if(hlog.some(x=>x.id===h.id))continue;
+        hlog.push(h);lastHistT=Math.max(lastHistT,h.t||0);
+        if(cfg)pending["~h~"+h.id]="put";
+      }
+      saveHist();savePending();
     }
     const nuevos=d.map(i=>({sku:"",photo:"",ph:0,price:0,...i,id:safeId(i.id)}));
     for(const o of items)if(!nuevos.find(n=>n.id===o.id))queue(o.id,"del");
