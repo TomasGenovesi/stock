@@ -12,6 +12,7 @@
 *{box-sizing:border-box}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
 body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 -apple-system,system-ui,Helvetica,Arial,sans-serif;max-width:560px;margin-inline:auto;padding:16px}
+.hbtns{display:flex;gap:6px}
 .head{display:flex;align-items:center;justify-content:space-between;margin:4px 0 12px}
 h1{font-size:26px;margin:0}
 .cloud{background:var(--card);border:1px solid var(--bd);color:var(--tx);padding:8px 12px;font-size:13px}
@@ -91,7 +92,7 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);bac
 </style>
 </head>
 <body>
-<div class="head"><h1>📦 Mi Stock</h1><button class="cloud" id="cloudBtn">☁️ Sin sincronizar</button></div>
+<div class="head"><h1>📦 Mi Stock</h1><div class="hbtns"><button class="cloud" id="refBtn">🔄 Actualizar</button><button class="cloud" id="cloudBtn">☁️ Sin sincronizar</button></div></div>
 
 <div class="syncbox" id="syncBox">
   <p>Para usar el mismo stock en varios celulares, pegá acá los datos de tu base de datos de Firebase. En todos los celulares tenés que poner exactamente lo mismo.</p>
@@ -236,7 +237,7 @@ async function flush(){
   const hk=Object.keys(pending).filter(k=>k.startsWith("~h~"));
   if(hk.length){
     const o={};
-    for(const k of hk){const h=hlog.find(x=>x.id===k.slice(3));if(h)o[h.id]={t:h.t,kind:h.kind,sku:h.sku,name:h.name,qty:h.qty,price:h.price};}
+    for(const k of hk){const h=hlog.find(x=>x.id===k.slice(3));if(h)o[h.id]={t:h.t,kind:h.kind,sku:h.sku,name:h.name,qty:h.qty,price:h.price,f:h.f,ik:h.ik,d:h.d,a:h.a,b:h.b};}
     if(Object.keys(o).length)await api("/hlog","PATCH",o);
     for(const k of hk)delete pending[k];
     savePending();
@@ -270,11 +271,13 @@ async function pull(){
   pollN++;
   if(forceHist||pollN%8===1){
     const rh=(await api("/hlog"))||{};
-    const have=new Set(hlog.map(h=>h.id));
+    const byId=new Map(hlog.map(h=>[h.id,h]));
     for(const k of Object.keys(rh)){
-      if(have.has(k))continue;const r=rh[k]||{};
-      hlog.push({id:k,t:r.t||0,kind:r.kind||"alta",sku:r.sku||"",name:r.name||"",qty:r.qty||0,price:r.price||0});
-      lastHistT=Math.max(lastHistT,r.t||0);
+      const r=rh[k]||{},e=byId.get(k);
+      const n={id:k,t:r.t||0,kind:r.kind||"alta",sku:r.sku||"",name:r.name||"",qty:r.qty||0,price:r.price||0,f:r.f,ik:r.ik,d:r.d,a:r.a,b:r.b};
+      if(!e)hlog.push(n);
+      else if(n.t>e.t&&!pending["~h~"+k])Object.assign(e,n);
+      lastHistT=Math.max(lastHistT,n.t);
     }
     saveHist();forceHist=false;
     if($("histBox").classList.contains("open"))renderHist();
@@ -357,7 +360,7 @@ $("file").onchange=async e=>{
   const f=e.target.files[0];e.target.value="";if(!f)return;
   try{const d=await shrink(f);
     if(photoTarget===null){newPhoto=d;setPrev();}
-    else{const it=items.find(i=>i.id===photoTarget);if(it){it.photo=d;it.ph=Date.now();await pPut(it.id,d);save();render();queue(it.id,"photo");}}
+    else{const it=items.find(i=>i.id===photoTarget);if(it){const had=!!it.photo;it.photo=d;it.ph=Date.now();await pPut(it.id,d);logMod(it,"photo",had?"Foto cambiada":"Foto agregada");save();render();queue(it.id,"photo");}}
   }catch(err){alert("No se pudo leer la foto.");}
 };
 
@@ -451,6 +454,7 @@ $("list").onclick=e=>{
   if(b.dataset.a==="photo"&&lpFired){lpFired=false;return;}
   const it=items.find(i=>i.id===b.dataset.id);if(!it)return;
   const a=b.dataset.a;let op="put";
+  const oldQty=it.qty,oldPrice=it.price||0;
   if(a==="inc")it.qty++;
   else if(a==="dec")it.qty=Math.max(0,it.qty-1);
   else if(a==="set"){const v=prompt("Cantidad de "+it.name,it.qty);if(v===null)return;it.qty=Math.max(0,parseInt(v)||0);}
@@ -458,6 +462,9 @@ $("list").onclick=e=>{
   else if(a==="price"){const v=prompt("Precio unitario de "+it.name+" ($)",it.price||"");if(v===null)return;it.price=parsePrice(v);}
   else if(a==="photo"){photoTarget=it.id;$("file").click();return;}
   else if(a==="del"){if(!confirm("¿Borrar “"+it.name+"”?"))return;items=items.filter(i=>i!==it);pPut(it.id,null);op="del";}
+  if(a==="inc"||a==="dec"||a==="set"){if(it.qty!==oldQty)logMod(it,"qty","Cantidad: "+oldQty+" → "+it.qty,oldQty,it.qty);}
+  else if(a==="price"){if((it.price||0)!==oldPrice)logMod(it,"price","Precio: "+money(oldPrice)+" → "+money(it.price||0));}
+  else if(a==="del")logMod(it,"del","Producto eliminado");
   save();render();queue(it.id,op);
 };
 $("impList").onclick=()=>$("impBox").classList.toggle("open");
@@ -498,11 +505,11 @@ $("iGo").onclick=()=>{
     const ex=sku?items.find(i=>i.sku===sku):null;
     if(ex){
       if(!upd){skipped++;continue;}
-      let ch=false;
-      if(name&&name!==ex.name){ex.name=name;ch=true;}
-      if(qty!==null&&qty!==ex.qty){ex.qty=qty;ch=true;}
-      if(price!==null&&price!==ex.price){ex.price=price;ch=true;}
-      if(ch){updated++;addHist("act",ex,ex.qty,ex.price,true);markPut(ex.id);}else same++;
+      const parts=[];
+      if(name&&name!==ex.name){parts.push("Nombre: "+ex.name+" → "+name);ex.name=name;}
+      if(qty!==null&&qty!==ex.qty){parts.push("Cantidad: "+ex.qty+" → "+qty);ex.qty=qty;}
+      if(price!==null&&price!==ex.price){parts.push("Precio: "+money(ex.price||0)+" → "+money(price));ex.price=price;}
+      if(parts.length){updated++;logMod(ex,"imp",parts.join(" · "),null,null,true);markPut(ex.id);}else same++;
     }else{
       const it={id:newId(),sku,name:name||("Artículo "+sku),qty:qty===null?1:qty,min:0,price:price===null?0:price,photo:"",ph:0};
       items.push(it);addHist("alta",it,it.qty,it.price,true);markPut(it.id);added++;
@@ -529,6 +536,24 @@ function addHist(kind,it,qty,price,silent){
   if(cfg)pending["~h~"+h.id]="put";
   if(!silent&&$("histBox").classList.contains("open"))renderHist();
 }
+function logMod(it,key,desc,a,b,silent){
+  const now=Date.now();
+  const last=hlog.reduce((x,y)=>(!x||y.t>x.t)?y:x,null);
+  let t=now;if(t<=lastHistT)t=lastHistT+1;
+  if(key==="qty"&&last&&last.kind==="mod"&&last.f==="qty"&&last.ik===it.id&&now-last.t<120000){
+    // varios toques seguidos en + o − se juntan en un solo renglón
+    last.b=b;last.d="Cantidad: "+last.a+" → "+b;last.qty=it.qty;last.t=t;lastHistT=t;
+    saveHist();if(cfg)pending["~h~"+last.id]="put";
+    if(!silent&&$("histBox").classList.contains("open"))renderHist();
+    return;
+  }
+  lastHistT=t;
+  const h={id:newId(),t,kind:"mod",f:key,ik:it.id,sku:it.sku||"",name:it.name||"",qty:it.qty||0,price:it.price||0,d:desc};
+  if(a!==undefined&&a!==null){h.a=a;h.b=b;}
+  hlog.push(h);saveHist();
+  if(cfg)pending["~h~"+h.id]="put";
+  if(!silent&&$("histBox").classList.contains("open"))renderHist();
+}
 function renderHist(){
   const box=$("hList");
   if(!hlog.length){box.innerHTML="<p>Todavía no hay cargas registradas.</p>";return;}
@@ -546,11 +571,24 @@ function renderHist(){
     const title=d0.toLocaleDateString("es-AR",{weekday:"short",day:"numeric",month:"short"})+" · "+pad(d0.getHours())+":00 a "+pad(d0.getHours())+":59 hs";
     return `<details class="hgrp"${idx===0?" open":""}><summary><b>${esc(title)}</b><small>${arr.length} ${arr.length===1?"carga":"cargas"}</small></summary>`+
       arr.map((h,n)=>{
-        const d=new Date(h.t),q=h.kind==="suma"?"+"+h.qty:"Cant. "+h.qty;
-        return `<div class="hrow"><span class="hn">${n+1}.</span><div><div class="hname">${esc(h.name)}</div><div class="hmeta">${h.sku?"N.º "+esc(h.sku)+" · ":""}${kind[h.kind]||"Alta"} · ${q}${h.price?" · "+money(h.price):""} · ${pad(d.getHours())}:${pad(d.getMinutes())}</div></div></div>`;
+        const d=new Date(h.t),hh=pad(d.getHours())+":"+pad(d.getMinutes());
+        const meta=h.kind==="mod"?"Modificado · "+esc(h.d||""):(kind[h.kind]||"Alta")+" · "+(h.kind==="suma"?"+"+h.qty:"Cant. "+h.qty)+(h.price?" · "+money(h.price):"");
+        return `<div class="hrow"><span class="hn">${n+1}.</span><div><div class="hname">${esc(h.name)}</div><div class="hmeta">${h.sku?"N.º "+esc(h.sku)+" · ":""}${meta} · ${hh}</div></div></div>`;
       }).join("")+`</details>`;
   }).join("");
 }
+$("refBtn").onclick=async()=>{
+  const b=$("refBtn"),orig="🔄 Actualizar";
+  if(!navigator.onLine){b.textContent="Sin internet";setTimeout(()=>b.textContent=orig,2500);return;}
+  b.disabled=true;b.textContent="🔄 Actualizando…";
+  if(cfg){
+    forceHist=true;
+    while(busy)await new Promise(r=>setTimeout(r,200));
+    await sync();
+    if(online===false){b.textContent="Sin conexión";b.disabled=false;setTimeout(()=>b.textContent=orig,2500);return;}
+  }
+  location.replace(location.pathname+"?r="+Date.now());
+};
 $("histBtn").onclick=()=>{
   const o=$("histBox").classList.toggle("open");
   if(o){renderHist();if(cfg){forceHist=true;sync();}}
@@ -572,7 +610,14 @@ $("eOk").onclick=()=>{
   const sku=$("eS").value.trim().toUpperCase().replace(/\s+/g,"-").replace(/^-+|-+$/g,""),name=$("eN").value.trim();
   if(!sku&&!name){alert("Poné al menos un nombre o un número de artículo.");return;}
   if(sku&&items.some(o=>o!==it&&o.sku===sku)){alert("Ya hay otro producto con el número "+sku+".");return;}
-  it.sku=sku;it.name=name||("Artículo "+sku);it.price=parsePrice($("eP").value);it.min=Math.max(0,parseInt($("eM").value)||0);
+  const nName=name||("Artículo "+sku),nPrice=parsePrice($("eP").value),nMin=Math.max(0,parseInt($("eM").value)||0);
+  const parts=[];
+  if(sku!==it.sku)parts.push("N.º: "+(it.sku||"—")+" → "+(sku||"—"));
+  if(nName!==it.name)parts.push("Nombre: "+it.name+" → "+nName);
+  if(nPrice!==(it.price||0))parts.push("Precio: "+money(it.price||0)+" → "+money(nPrice));
+  if(nMin!==it.min)parts.push("Mínimo: "+it.min+" → "+nMin);
+  it.sku=sku;it.name=nName;it.price=nPrice;it.min=nMin;
+  if(parts.length)logMod(it,"edit",parts.join(" · "));
   $("editBox").classList.remove("open");save();render();queue(it.id,"put");
 };
 /* zoom de foto con mantener apretado */
