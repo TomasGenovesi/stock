@@ -96,6 +96,8 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);bac
 .warnlist{display:none;max-height:40vh;overflow:auto;background:rgba(0,0,0,.22);border-radius:8px;padding:8px;margin-top:8px;font-size:12px}
 .warnlist.open{display:block}
 .warnlist div{padding:2px 0;border-bottom:1px solid rgba(255,255,255,.2)}
+.sug{background:none;padding:2px 4px;text-align:right}
+.sug.none{color:var(--mu);font-weight:400}
 </style>
 </head>
 <body>
@@ -455,7 +457,7 @@ function itemHTML(i){return `
           <button data-a="inc" data-id="${i.id}">+</button>
         </div>
         <button class="price ${i.price?"":"none"}" data-a="price" data-id="${i.id}">${i.price?money(i.price)+" c/u":"Poner precio"}</button>
-        ${i.price&&settings.margin>0?`<div class="sug">Sugerido: ${money(Math.round(i.price*(1+settings.margin/100)))}</div>`:""}
+        ${settings.margin>0?`<button class="sug ${i.price?"":"none"}" data-a="sug" data-id="${i.id}">${i.price?"Sugerido: "+money(Math.round(i.price*(1+settings.margin/100))):"Poner sugerido"}</button>`:""}
       </div>
       <button class="del" data-a="del" data-id="${i.id}">🗑</button>
     </div>`;
@@ -495,16 +497,24 @@ $("list").onclick=e=>{
   if(b.dataset.a==="photo"&&lpFired){lpFired=false;return;}
   const it=items.find(i=>i.id===b.dataset.id);if(!it)return;
   const a=b.dataset.a;let op="put";
-  const oldQty=it.qty,oldPrice=it.price||0;
+  const oldQty=it.qty,oldPrice=it.price||0;let sugIn=0;
   if(a==="inc")it.qty++;
   else if(a==="dec")it.qty=Math.max(0,it.qty-1);
   else if(a==="set"){const v=prompt("Cantidad de "+it.name,it.qty);if(v===null)return;it.qty=Math.max(0,parseInt(v)||0);}
   else if(a==="edit"){openEdit(it);return;}
   else if(a==="price"){const v=prompt("Precio unitario de "+it.name+" ($)",it.price||"");if(v===null)return;it.price=parsePrice(v);}
+  else if(a==="sug"){
+    const m=settings.margin||0;
+    const cur=oldPrice>0?Math.round(oldPrice*(1+m/100)):"";
+    const v=prompt("Precio sugerido de "+it.name+" ($)\nSe calcula el precio de lista con el beneficio de "+m+"%.",cur);
+    if(v===null)return;
+    sugIn=parsePrice(v);if(!(sugIn>0))return;
+    it.price=Math.round(sugIn/(1+m/100)*100)/100;
+  }
   else if(a==="photo"){photoTarget=it.id;$("file").click();return;}
   else if(a==="del"){if(!confirm("¿Borrar “"+it.name+"”?"))return;items=items.filter(i=>i!==it);pPut(it.id,null);op="del";}
   if(a==="inc"||a==="dec"||a==="set"){if(it.qty!==oldQty)logMod(it,"qty","Cantidad: "+oldQty+" → "+it.qty,oldQty,it.qty);}
-  else if(a==="price"){if((it.price||0)!==oldPrice)logMod(it,"price","Precio: "+money(oldPrice)+" → "+money(it.price||0));}
+  else if(a==="price"||a==="sug"){if((it.price||0)!==oldPrice)logMod(it,"price","Precio: "+money(oldPrice)+" → "+money(it.price||0)+(a==="sug"?" (desde el sugerido "+money(sugIn)+")":""));}
   else if(a==="del")logMod(it,"del","Producto eliminado");
   save();render();queue(it.id,op);
 };
