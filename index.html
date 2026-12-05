@@ -178,7 +178,9 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);bac
   <p id="iMsg"></p>
 </div>
 <div class="syncbox" id="histBox">
-  <p>Cada carga queda registrada. Se agrupan por hora y se numeran dentro de cada hora.</p>
+  <p>Cada carga y cada cambio quedan registrados. Se agrupan por día y se numeran dentro de cada día.</p>
+  <button class="primary" id="hVerify">✅ Verificar que todo se guardó</button>
+  <p id="hMsg"></p>
   <div id="hList"></div>
 </div>
 <div class="tools">
@@ -225,7 +227,8 @@ function showBanner(){
 
 let items=(load("stock-items-v2",null)||load("stock-items-v1",[])||[]).map(i=>({sku:"",photo:"",ph:0,price:0,...i,id:safeId(i.id)}));
 let cfg=load("stock-sync",null);       // {url, code}
-let pending=load("stock-pending",{});  // id -> "put" | "photo" | "del"
+const pver={};  // cuenta cada cambio pendiente: si cambia mientras se envía, no se descarta
+let pending=new Proxy(load("stock-pending",{}),{set(t,k,v){t[k]=v;pver[k]=(pver[k]||0)+1;return true;}});  // id -> "put" | "photo" | "del"
 let newPhoto="",photoTarget=null,online=null,busy=false;
 /* fotos en IndexedDB (mucho más espacio que localStorage) */
 let pdb=null;
@@ -279,14 +282,15 @@ function queue(id,op){
 async function flush(){
   const hk=Object.keys(pending).filter(k=>k.startsWith("~h~"));
   if(hk.length){
-    const o={};
-    for(const k of hk){const h=hlog.find(x=>x.id===k.slice(3));if(h)o[h.id]={t:h.t,kind:h.kind,sku:h.sku,name:h.name,qty:h.qty,price:h.price,f:h.f,ik:h.ik,d:h.d,a:h.a,b:h.b};}
+    const o={},vers={};
+    for(const k of hk){vers[k]=pver[k];const h=hlog.find(x=>x.id===k.slice(3));if(h)o[h.id]={t:h.t,kind:h.kind,sku:h.sku,name:h.name,qty:h.qty,price:h.price,f:h.f,ik:h.ik,d:h.d,a:h.a,b:h.b};}
     if(Object.keys(o).length)await api("/hlog","PATCH",o);
-    for(const k of hk)delete pending[k];
+    for(const k of hk)if(pver[k]===vers[k])delete pending[k];
     savePending();
   }
   for(const id of Object.keys(pending)){
-    const op=pending[id],it=items.find(i=>i.id===id);
+    if(id.startsWith("~h~"))continue;
+    const op=pending[id],ver=pver[id],it=items.find(i=>i.id===id);
     if(id.startsWith("~prov~")){const k=id.slice(6),v=providers[k];if(op==="del"||!v)await api("/providers/"+k,"DELETE");else await api("/providers/"+k,"PUT",v);}
     else if(id==="~cfg"){await api("/settings","PUT",{margin:settings.margin||0});}
     else if(op==="del"){await api("/items/"+id,"DELETE");await api("/photos/"+id,"DELETE");}
@@ -294,11 +298,18 @@ async function flush(){
       if(op==="photo"){if(it.photo)await api("/photos/"+id,"PUT",it.photo);else await api("/photos/"+id,"DELETE");}
       await api("/items/"+id,"PUT",{sku:it.sku,name:it.name,qty:it.qty,min:it.min,ph:it.ph||0,price:it.price||0});
     }
-    delete pending[id];savePending();
+    if(pver[id]===ver)delete pending[id];   // si cambió mientras se enviaba, queda pendiente
+    savePending();
   }
 }
 async function pull(){
+  /* 1) primero se trae todo de Firebase, sin tocar nada local */
   const remote=(await api("/items"))||{};
+  pollN++;
+  const rh=(forceHist||pollN%8===1)?((await api("/hlog"))||{}):null;
+  const rp=(await api("/providers"))||{};
+  const rs=await api("/settings");
+  /* 2) después se mezcla todo junto, sin esperas en el medio, para no pisar cambios hechos mientras tanto */
   const next=[],needPhoto=[];
   for(const id of Object.keys(remote)){
     if(pending[id]==="del")continue;
@@ -311,9 +322,8 @@ async function pull(){
     next.push(it);
   }
   for(const loc of items)if(!remote[loc.id]&&pending[loc.id]&&pending[loc.id]!=="del")next.push(loc);
-  pollN++;
-  if(forceHist||pollN%8===1){
-    const rh=(await api("/hlog"))||{};
+  items=next;
+  if(rh){
     const byId=new Map(hlog.map(h=>[h.id,h]));
     for(const k of Object.keys(rh)){
       const r=rh[k]||{},e=byId.get(k);
@@ -325,19 +335,18 @@ async function pull(){
     saveHist();forceHist=false;
     if($("histBox").classList.contains("open"))renderHist();
   }
-  const rp=(await api("/providers"))||{};
   for(const k of Object.keys(rp)){if(pending["~prov~"+k])continue;const r=rp[k]||{};providers[k]={p:r.p||k,name:r.name||"",address:r.address||"",contact:r.contact||""};}
   for(const k of Object.keys(providers))if(!rp[k]&&!pending["~prov~"+k])delete providers[k];
   saveProv();
-  const rs=await api("/settings");
   if(rs&&typeof rs.margin==="number"&&!pending["~cfg"]){settings.margin=rs.margin;saveCfg();if(document.activeElement!==$("mg"))$("mg").value=settings.margin||"";}
-  items=next;save();render();
+  save();render();
+  /* 3) fotos que faltan */
   for(const it of needPhoto){
     try{const p=await api("/photos/"+it.id);if(p){it.photo=p;pPut(it.id,p);}}catch(e){}
   }
   if(needPhoto.length){save();render();}
 }
-let lastErr=null;
+let lastErr=null,lastSyncAt=0;
 function errText(e){
   const m=String(e&&e.message||e);
   if(/HTTP 40[13]/.test(m))return "Firebase rechazó el acceso (error "+m.slice(5)+"). Revisá la pestaña Reglas de Realtime Database: tienen que estar pegadas tal cual y con Publicar.";
@@ -349,15 +358,22 @@ function errText(e){
 async function sync(){
   if(!cfg||busy)return;
   busy=true;
-  try{await flush();await pull();online=true;lastErr=null;}catch(e){online=false;lastErr=e;}
+  try{await flush();await pull();online=true;lastErr=null;lastSyncAt=Date.now();}catch(e){online=false;lastErr=e;}
   busy=false;showStatus();
 }
 function showStatus(){
   const b=$("cloudBtn");
   b.className="cloud"+(cfg?(online===false?" err":" on"):"");
-  b.textContent=!cfg?"☁️ Sin sincronizar":online===false?"☁️ Sin conexión":"☁️ Sincronizado";
+  b.textContent=!cfg?"☁️ Sin sincronizar":online===false?"☁️ Sin conexión":"☁️ Sincronizado"+(lastSyncAt?" "+hm(lastSyncAt):"");
 }
-setInterval(()=>{if(!document.hidden)sync();},8000);
+function verifySaved(){
+  try{
+    const raw=localStorage.getItem("stock-items-v2");
+    if(raw===null){save();return;}
+    if(JSON.parse(raw).length!==items.length)saveFail("stock-items-v2");
+  }catch(e){saveFail("stock-items-v2");}
+}
+setInterval(()=>{if(!document.hidden){verifySaved();sync();}},30000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync();});
 
 $("cloudBtn").onclick=()=>{
@@ -382,7 +398,7 @@ $("cSave").onclick=async()=>{
 };
 $("cOff").onclick=()=>{
   if(!confirm("¿Desconectar? Los productos siguen en este celular, pero ya no se sincronizan."))return;
-  cfg=null;pending={};localStorage.removeItem("stock-sync");savePending();online=null;showStatus();
+  cfg=null;Object.keys(pending).forEach(k=>delete pending[k]);localStorage.removeItem("stock-sync");savePending();online=null;showStatus();
   $("cMsg").textContent="Desconectado.";
 };
 
@@ -611,7 +627,7 @@ function renderHist(){
   const groups={};
   for(const h of hlog){
     const d=new Date(h.t);
-    const k=d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+" "+pad(d.getHours());
+    const k=d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
     (groups[k]=groups[k]||[]).push(h);
   }
   const keys=Object.keys(groups).sort().reverse();
@@ -619,8 +635,8 @@ function renderHist(){
   box.innerHTML=keys.map((k,idx)=>{
     const arr=groups[k].sort((a,b)=>(a.t-b.t)||String(a.id).localeCompare(String(b.id)));
     const d0=new Date(arr[0].t);
-    const title=d0.toLocaleDateString("es-AR",{weekday:"short",day:"numeric",month:"short"})+" · "+pad(d0.getHours())+":00 a "+pad(d0.getHours())+":59 hs";
-    return `<details class="hgrp"${idx===0?" open":""}><summary><b>${esc(title)}</b><small>${arr.length} ${arr.length===1?"carga":"cargas"}</small></summary>`+
+    let title=d0.toLocaleDateString("es-AR",{weekday:"long",day:"numeric",month:"long"});title=title.charAt(0).toUpperCase()+title.slice(1);
+    return `<details class="hgrp"${idx===0?" open":""}><summary><b>${esc(title)}</b><small>${arr.length} ${arr.length===1?"movimiento":"movimientos"}</small></summary>`+
       arr.map((h,n)=>{
         const d=new Date(h.t),hh=pad(d.getHours())+":"+pad(d.getMinutes());
         const meta=h.kind==="mod"?"Modificado · "+esc(h.d||""):(kind[h.kind]||"Alta")+" · "+(h.kind==="suma"?"+"+h.qty:"Cant. "+h.qty)+(h.price?" · "+money(h.price):"");
@@ -628,6 +644,75 @@ function renderHist(){
       }).join("")+`</details>`;
   }).join("");
 }
+/* verificar contra el historial: reconstruye los productos y carga lo que falte */
+function histState(){
+  const ev=[...hlog].sort((a,b)=>(a.t-b.t)||String(a.id).localeCompare(String(b.id)));
+  const S=new Map();
+  const kk=(sku,name)=>sku?"S:"+sku:"N:"+String(name||"").toLowerCase();
+  const fresh=h=>({sku:h.sku||"",name:h.name||"",qty:0,price:0,min:0,k:{qty:false,price:false,min:false},del:false});
+  for(const h of ev){
+    if(h.kind==="alta"){S.set(kk(h.sku,h.name),{sku:h.sku||"",name:h.name||"",qty:h.qty||0,price:h.price||0,min:0,k:{qty:true,price:true,min:false},del:false});continue;}
+    let st=S.get(kk(h.sku,h.name));
+    if(h.kind==="suma"){if(st&&st.k.qty)st.qty+=h.qty||0;continue;}
+    if(h.kind==="act"){if(!st){st=fresh(h);S.set(kk(h.sku,h.name),st);}st.qty=h.qty||0;st.k.qty=true;if(h.price){st.price=h.price;st.k.price=true;}continue;}
+    if(h.kind!=="mod")continue;
+    const d=h.d||"";
+    if(d==="Producto eliminado"){if(st)st.del=true;continue;}
+    const ch={};
+    for(const part of d.split(" · ")){
+      const m=part.match(/^(Nombre|N\.º|Precio|Cantidad|Mínimo): (.*) → (.*)$/);
+      if(m)ch[m[1]]=[m[2],m[3].replace(/\s*\(desde el sugerido.*$/,"")];
+    }
+    const oldSku=ch["N.º"]?(ch["N.º"][0]==="—"?"":ch["N.º"][0]):(h.sku||"");
+    const oldName=ch["Nombre"]?ch["Nombre"][0]:h.name;
+    let found=null;
+    for(const key of [kk(h.sku,h.name),kk(oldSku,h.name),kk(h.sku,oldName),kk(oldSku,oldName)]){if(S.has(key)){found=key;break;}}
+    if(found){st=S.get(found);S.delete(found);}
+    else if(Object.keys(ch).length){st=fresh(h);}
+    else continue;
+    if(ch["N.º"])st.sku=ch["N.º"][1]==="—"?"":ch["N.º"][1];
+    if(ch["Nombre"])st.name=ch["Nombre"][1];
+    if(ch["Cantidad"]){const q=parseInt(String(ch["Cantidad"][1]).replace(/[.\s]/g,""),10);if(!isNaN(q)){st.qty=q;st.k.qty=true;}}
+    if(ch["Precio"]){st.price=parsePrice(ch["Precio"][1]);st.k.price=true;}
+    if(ch["Mínimo"]){const mi=parseInt(ch["Mínimo"][1],10);if(!isNaN(mi)){st.min=mi;st.k.min=true;}}
+    S.set(kk(st.sku,st.name),st);
+  }
+  return [...S.values()].filter(x=>!x.del);
+}
+function verifyHist(){
+  const msg=$("hMsg");
+  if(!hlog.length){msg.textContent="Todavía no hay historial para comparar.";return;}
+  const findItem=st=>st.sku?items.find(i=>i.sku===st.sku):items.find(i=>!i.sku&&i.name.toLowerCase()===st.name.toLowerCase());
+  const missing=[],diffs=[];
+  for(const st of histState()){
+    const it=findItem(st);
+    if(!it){if(st.name||st.sku)missing.push(st);continue;}
+    const c=[];
+    if(st.k.qty&&it.qty!==st.qty)c.push({f:"qty",v:st.qty,t:"cantidad "+it.qty+" → "+st.qty});
+    if(st.k.price&&st.price>0&&(it.price||0)!==st.price)c.push({f:"price",v:st.price,t:"precio "+money(it.price||0)+" → "+money(st.price)});
+    if(st.name&&st.name!==it.name)c.push({f:"name",v:st.name,t:"nombre → "+st.name});
+    if(c.length)diffs.push({it,st,c});
+  }
+  if(!missing.length&&!diffs.length){msg.textContent="✅ Todo coincide: los productos guardados reflejan lo que dice el historial.";return;}
+  const ex=[
+    ...missing.slice(0,6).map(x=>"• Falta cargar: "+(x.name||"?")+(x.sku?" ("+x.sku+")":"")+" · cant. "+(x.k.qty?x.qty:"?")),
+    ...diffs.slice(0,6).map(x=>"• "+x.it.name+": "+x.c.map(y=>y.t).join(", "))
+  ];
+  const q="El historial indica que faltan "+missing.length+" productos y que hay "+diffs.length+" con datos distintos.\n\n"+ex.join("\n")+(missing.length+diffs.length>12?"\n…":"")+"\n\n¿Cargar lo que falta y corregir los distintos?";
+  if(!confirm(q)){msg.textContent="No se cambió nada.";return;}
+  for(const st of missing){
+    const it={id:newId(),sku:st.sku,name:st.name||("Artículo "+st.sku),qty:st.k.qty?st.qty:0,min:st.k.min?st.min:0,price:st.price||0,photo:"",ph:0};
+    items.push(it);markPut(it.id);
+  }
+  for(const d of diffs){
+    for(const y of d.c){if(y.f==="qty")d.it.qty=y.v;else if(y.f==="price")d.it.price=y.v;else d.it.name=y.v;}
+    markPut(d.it.id);
+  }
+  save();render();
+  if(cfg){savePending();sync();}
+  msg.textContent="✅ Listo: se cargaron "+missing.length+" productos y se corrigieron "+diffs.length+".";
+}
+$("hVerify").onclick=verifyHist;
 $("refBtn").onclick=async()=>{
   const b=$("refBtn"),orig="🔄 Actualizar";
   if(!navigator.onLine){b.textContent="Sin internet";setTimeout(()=>b.textContent=orig,2500);return;}
