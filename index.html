@@ -101,6 +101,10 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);bac
 .sale{background:none;color:var(--bad);font-size:14px;font-weight:700;padding:2px 4px;text-align:right}
 .sale small{font-weight:400;font-size:10px;opacity:.85}
 .sale.none{font-weight:400;opacity:.8;font-size:12px}
+.stat.tap{cursor:pointer;-webkit-user-select:none;user-select:none}
+.stat.on{border-color:var(--bad);box-shadow:0 0 0 2px var(--bad) inset}
+.stat.on b{color:var(--bad)}
+.lownote{font-size:13px;color:var(--bad);margin-top:8px;font-weight:600}
 </style>
 </head>
 <body>
@@ -124,7 +128,7 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--bd);bac
 <div class="stats">
   <div class="stat"><b id="sP">0</b><span>Productos</span></div>
   <div class="stat"><b id="sU">0</b><span>Unidades</span></div>
-  <div class="stat"><b id="sL">0</b><span>Stock bajo</span></div>
+  <div class="stat tap" id="statLow" role="button"><b id="sL">0</b><span id="sLt">Stock bajo ›</span></div>
 </div>
 <div class="margin">
   <label for="mg">Beneficio para el precio sugerido (%)</label>
@@ -260,6 +264,7 @@ const save=()=>store("stock-items-v2",pdb?items.map(({photo,...r})=>r):items);
 const savePending=()=>store("stock-pending",pending);
 let sortMode=load("stock-sort","name");
 const collapsed=new Set();
+let onlyLow=false;
 let providers=load("stock-providers",{});
 let settings=load("stock-settings",{margin:0});
 const saveProv=()=>store("stock-providers",providers);
@@ -432,9 +437,11 @@ function render(){
   $("sP").textContent=items.length;
   $("sU").textContent=items.reduce((a,i)=>a+i.qty,0);
   $("sL").textContent=items.filter(i=>i.qty<=i.min).length;
-  const shown=items.filter(i=>i.name.toLowerCase().includes(f)||i.sku.toLowerCase().includes(f)).sort((a,b)=>a.name.localeCompare(b.name));
+  $("statLow").classList.toggle("on",onlyLow);
+  $("sLt").textContent=onlyLow?"Ver todos ✕":"Stock bajo ›";
+  const shown=items.filter(i=>(!onlyLow||i.qty<=i.min)&&(i.name.toLowerCase().includes(f)||i.sku.toLowerCase().includes(f))).sort((a,b)=>a.name.localeCompare(b.name));
   let html="";
-  if(!shown.length)html=`<div class="empty">${items.length?"Sin resultados":"Todavía no cargaste productos"}</div>`;
+  if(!shown.length)html=`<div class="empty">${onlyLow?"No hay productos con stock bajo 👍":items.length?"Sin resultados":"Todavía no cargaste productos"}</div>`;
   else if(sortMode!=="prov")html=shown.map(itemHTML).join("");
   else{
     const g={};shown.forEach(i=>(g[provOf(i)]=g[provOf(i)]||[]).push(i));
@@ -446,6 +453,7 @@ function render(){
       return `<div class="grp" data-g="${esc(k)}"><div class="gmain"><span>${col?"▸":"▾"} ${esc(k)}${v&&v.name?" · "+esc(v.name):""}</span><small>${g[k].length} productos · ${u} unidades</small>${k===NOPROV?"":`<button class="gedit" data-pv="${esc(k)}">✏️</button>`}</div>${info}</div>`+(col?"":g[k].map(itemHTML).join(""));
     }).join("");
   }
+  if(onlyLow&&shown.length)html=`<div class="lownote">Mostrando solo los productos con stock bajo (${shown.length}). Tocá de nuevo «Stock bajo» para ver todos.</div>`+html;
   $("list").innerHTML=html;
 }
 const NOPROV="SIN PROVEEDOR";
@@ -817,6 +825,7 @@ $("pOk").onclick=()=>{
   queue("~prov~"+provKey,providers[provKey]?"put":"del");
 };
 $("eProv").onclick=()=>openProv(provOf({sku:$("eS").value.trim().toUpperCase().replace(/\s+/g,"-")}));
+$("statLow").onclick=()=>{onlyLow=!onlyLow;render();window.scrollTo({top:0,behavior:"smooth"});};
 $("q").oninput=render;
 $("exp").onclick=async()=>{
   const t=JSON.stringify({v:4,items,providers,settings,history:hlog});
